@@ -64,12 +64,11 @@ jobs:
       push: ${{ steps.select.outputs.push }}
       registry_prefix: ${{ steps.select.outputs.registry_prefix }}
       short_sha: ${{ steps.select.outputs.short_sha }}
-      stage_suffix: ${{ steps.select.outputs.stage_suffix }}
     permissions:
       contents: read
       actions: read
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -149,11 +148,6 @@ jobs:
             echo "push=$push"
             echo "registry_prefix=ghcr.io/${REPOSITORY,,}"
             echo "short_sha=${GITHUB_SHA::10}"
-            # The attempt keeps "Re-run all jobs" from joining images of
-            # different attempts. "Re-run failed jobs" does not rerun this job,
-            # so its retried builds reuse the earlier attempt's suffix and are
-            # joined with that attempt's successful builds.
-            echo "stage_suffix=${GITHUB_SHA::10}-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           } >> "$GITHUB_OUTPUT"
 
   build:
@@ -167,13 +161,15 @@ jobs:
       packages: write
     strategy:
       fail-fast: false
+      # ASF policy asks workflows to keep to 15 concurrent jobs.
+      max-parallel: 15
       matrix:
         include: ${{ fromJSON(needs.setup.outputs.builds) }}
     env:
       IMAGE: ${{ needs.setup.outputs.registry_prefix }}/${{ matrix.name }}
       PUSH: ${{ needs.setup.outputs.push }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -189,30 +185,53 @@ jobs:
 
       - name: Log in to GHCR
         if: env.PUSH == 'true'
-        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # Each architecture is pushed under a staging tag naming the commit and
-      # the run, and the publish job joins only the tags from its own run. A
-      # failed build therefore leaves nothing that could be joined with
-      # another run's image of the other architecture.
-      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+      # Each architecture is pushed by digest only, with no tag, and the
+      # digest is handed to the publish job through an artifact. Nothing is
+      # left in the registry under a temporary name, and the publish job can
+      # only join images built in this run.
+      - name: Build
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: docker/${{ matrix.dir }}
           platforms: linux/${{ matrix.arch }}
-          push: ${{ env.PUSH == 'true' }}
           provenance: false
-          tags: ${{ env.IMAGE }}:${{ matrix.tag }}-${{ matrix.arch }}-${{ needs.setup.outputs.stage_suffix }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=${{ env.PUSH }}
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
           no-cache: ${{ inputs.no_cache == true }}
           pull: ${{ inputs.no_cache == true }}
-          cache-from: type=registry,ref=${{ env.IMAGE }}:buildcache-${{ matrix.tag }}-${{ matrix.arch }}
-          cache-to: ${{ env.PUSH == 'true' && format('type=registry,mode=max,ref={0}:buildcache-{1}-{2}', env.IMAGE, matrix.tag, matrix.arch) || '' }}
+          # The GitHub Actions cache is bounded and evicts old entries itself,
+          # so build caches do not pile up in the registry. Only main writes
+          # to it, so pull requests cannot evict the caches main relies on.
+          cache-from: type=gha,scope=${{ matrix.dir }}-${{ matrix.arch }}
+          cache-to: ${{ env.PUSH == 'true' && format('type=gha,mode=max,scope={0}-{1}', matrix.dir, matrix.arch) || '' }}
+
+      - name: Record the digest
+        if: env.PUSH == 'true'
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          mkdir -p digest
+          echo "$DIGEST" > "digest/${{ matrix.arch }}"
+
+      # The attempt is in the name so that, after "Re-run failed jobs", the
+      # publish job can tell a retried build from the earlier attempt's.
+      - name: Upload the digest
+        if: env.PUSH == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: digest-${{ matrix.dir }}-${{ matrix.arch }}-${{ github.run_attempt }}
+          path: digest/${{ matrix.arch }}
+          retention-days: 1
+          if-no-files-found: error
 
   publish:
     name: Publish ${{ matrix.name }}:${{ matrix.tag }}
@@ -232,13 +251,19 @@ jobs:
       IMAGE: ${{ needs.setup.outputs.registry_prefix }}/${{ matrix.name }}
       TAG: ${{ matrix.tag }}
       SHORT_SHA: ${{ needs.setup.outputs.short_sha }}
-      STAGE_SUFFIX: ${{ needs.setup.outputs.stage_suffix }}
       PLATFORMS: ${{ join(matrix.platforms, ' ') }}
+      DIR: ${{ matrix.dir }}
       SOURCE: ${{ github.server_url }}/${{ github.repository }}
     steps:
+      - name: Download the digests
+        uses: actions/download-artifact@v8
+        with:
+          pattern: digest-${{ matrix.dir }}-*
+          path: digests
+
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -249,7 +274,21 @@ jobs:
           set -euo pipefail
           sources=()
           for arch in $PLATFORMS; do
-            sources+=("$IMAGE:$TAG-$arch-$STAGE_SUFFIX")
+            # Each attempt's digest is in its own directory; the newest one
+            # is the build to publish.
+            file=
+            for ((attempt = GITHUB_RUN_ATTEMPT; attempt >= 1; attempt--)); do
+              candidate="digests/digest-$DIR-$arch-$attempt/$arch"
+              if [ -f "$candidate" ]; then
+                file=$candidate
+                break
+              fi
+            done
+            if [ -z "$file" ]; then
+              echo "::error::No $arch build of $IMAGE:$TAG in this run, so it is not published"
+              exit 1
+            fi
+            sources+=("$IMAGE@$(cat "$file")")
           done
           tags=(--tag "$IMAGE:$TAG")
           # The commit tag is what consumers pin, so it is written once and
