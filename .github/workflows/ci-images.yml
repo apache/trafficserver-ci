@@ -1,0 +1,237 @@
+#  Licensed to the Apache Software Foundation (ASF) under one
+#  or more contributor license agreements.  See the NOTICE file
+#  distributed with this work for additional information
+#  regarding copyright ownership.  The ASF licenses this file
+#  to you under the Apache License, Version 2.0 (the
+#  "License"); you may not use this file except in compliance
+#  with the License.  You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+
+# Builds the CI images listed in docker/images.json and publishes them to
+# ghcr.io/<owner>/<repo>/<name>:<tag> (for example
+# ghcr.io/apache/trafficserver-ci/fedora:45) so GitHub Actions jobs in
+# apache/trafficserver can run in them. Each image is also tagged
+# <tag>-<short sha> so a consumer can pin the exact build.
+#
+# Pull requests only build the images their changes touch, to check that the
+# Dockerfiles still build. Pushes to main build and publish the touched
+# images, and a weekly run rebuilds every image to pick up distro updates.
+
+name: CI Images
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'docker/**'
+      - '.github/workflows/ci-images.yml'
+  pull_request:
+    paths:
+      - 'docker/**'
+      - '.github/workflows/ci-images.yml'
+  schedule:
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
+    inputs:
+      images:
+        description: 'Space separated docker/ directories to build, or "all"'
+        required: true
+        default: all
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-images-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  setup:
+    name: Select images
+    runs-on: ubuntu-24.04
+    outputs:
+      builds: ${{ steps.select.outputs.builds }}
+      images: ${{ steps.select.outputs.images }}
+      push: ${{ steps.select.outputs.push }}
+      registry_prefix: ${{ steps.select.outputs.registry_prefix }}
+      short_sha: ${{ steps.select.outputs.short_sha }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Select images to build
+        id: select
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_IMAGES: ${{ inputs.images }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          REF: ${{ github.ref }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+
+          all_dirs=$(jq -r '.[].dir' docker/images.json)
+
+          changed_dirs() {
+            local files
+            files=$(git diff --name-only "$1" HEAD)
+            # A change to the image list or this workflow can affect every image.
+            if grep -qxE 'docker/images\.json|\.github/workflows/ci-images\.yml' <<<"$files"; then
+              echo "$all_dirs"
+              return
+            fi
+            sed -n 's|^docker/\([^/]*\)/.*|\1|p' <<<"$files" | sort -u
+          }
+
+          case "$EVENT" in
+            schedule)
+              dirs=$all_dirs ;;
+            workflow_dispatch)
+              if [ "$INPUT_IMAGES" = all ]; then dirs=$all_dirs; else dirs=$INPUT_IMAGES; fi ;;
+            pull_request)
+              dirs=$(changed_dirs "$(git merge-base "$PR_BASE" HEAD)") ;;
+            push)
+              if [ -z "$PUSH_BEFORE" ] || [ "$PUSH_BEFORE" = 0000000000000000000000000000000000000000 ] ||
+                 ! git cat-file -e "$PUSH_BEFORE^{commit}" 2>/dev/null; then
+                dirs=$all_dirs
+              else
+                dirs=$(changed_dirs "$PUSH_BEFORE")
+              fi ;;
+          esac
+
+          # Directories that are not in images.json (for example jenkins-agent)
+          # are not published, so they are dropped here.
+          dirs=$(tr -s '[:space:]' ' ' <<<"$dirs")
+          for d in $dirs; do
+            grep -qx "$d" <<<"$all_dirs" || echo "::warning::docker/$d is not in docker/images.json, skipping it"
+          done
+          selected=$(jq -c --arg dirs "$dirs" \
+            '($dirs | split(" ")) as $d | [.[] | select(.dir as $x | $d | index($x))]' docker/images.json)
+          echo "Selected: $selected"
+
+          builds=$(jq -c '[.[] | . as $i | .platforms[] |
+            {dir: $i.dir, name: $i.name, tag: $i.tag, arch: .,
+             runner: (if . == "arm64" then "ubuntu-24.04-arm" else "ubuntu-24.04" end)}]' <<<"$selected")
+
+          push=false
+          if [ "$EVENT" != pull_request ] && [ "$REF" = refs/heads/main ]; then
+            push=true
+          fi
+
+          {
+            echo "builds=$builds"
+            echo "images=$selected"
+            echo "push=$push"
+            echo "registry_prefix=ghcr.io/${REPOSITORY,,}"
+            echo "short_sha=${GITHUB_SHA::10}"
+          } >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build ${{ matrix.name }}:${{ matrix.tag }} (${{ matrix.arch }})
+    needs: setup
+    if: needs.setup.outputs.builds != '[]'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 300
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.setup.outputs.builds) }}
+    env:
+      IMAGE: ${{ needs.setup.outputs.registry_prefix }}/${{ matrix.name }}
+      PUSH: ${{ needs.setup.outputs.push }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      # The images build HTTP/3 tool chains and several TLS libraries from
+      # source, which does not fit in the space a stock runner has free.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo docker image prune --all --force
+          df -h /
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GHCR
+        if: env.PUSH == 'true'
+        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Each architecture is pushed under a tag carrying the commit, and the
+      # merge job joins them. A failed build therefore leaves no tag that
+      # could be merged with another architecture's image from a different
+      # commit.
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: docker/${{ matrix.dir }}
+          platforms: linux/${{ matrix.arch }}
+          push: ${{ env.PUSH == 'true' }}
+          provenance: false
+          tags: ${{ env.IMAGE }}:${{ matrix.tag }}-${{ matrix.arch }}-${{ needs.setup.outputs.short_sha }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=registry,ref=${{ env.IMAGE }}:buildcache-${{ matrix.tag }}-${{ matrix.arch }}
+          cache-to: ${{ env.PUSH == 'true' && format('type=registry,mode=max,ref={0}:buildcache-{1}-{2}', env.IMAGE, matrix.tag, matrix.arch) || '' }}
+
+  publish:
+    name: Publish ${{ matrix.name }}:${{ matrix.tag }}
+    needs: [setup, build]
+    # Run even when some builds failed, so the images that did build are
+    # still published.
+    if: ${{ !cancelled() && needs.setup.outputs.push == 'true' && needs.setup.outputs.images != '[]' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.setup.outputs.images) }}
+    env:
+      IMAGE: ${{ needs.setup.outputs.registry_prefix }}/${{ matrix.name }}
+      TAG: ${{ matrix.tag }}
+      SHORT_SHA: ${{ needs.setup.outputs.short_sha }}
+      PLATFORMS: ${{ join(matrix.platforms, ' ') }}
+      SOURCE: ${{ github.server_url }}/${{ github.repository }}
+    steps:
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Create the multi-architecture image
+        run: |
+          set -euo pipefail
+          sources=()
+          for arch in $PLATFORMS; do
+            sources+=("$IMAGE:$TAG-$arch-$SHORT_SHA")
+          done
+          docker buildx imagetools create \
+            --annotation "index:org.opencontainers.image.source=$SOURCE" \
+            --tag "$IMAGE:$TAG" \
+            --tag "$IMAGE:$TAG-$SHORT_SHA" \
+            "${sources[@]}"
+          docker buildx imagetools inspect "$IMAGE:$TAG"
+          echo "Published \`$IMAGE:$TAG\` (also \`$IMAGE:$TAG-$SHORT_SHA\`)" >> "$GITHUB_STEP_SUMMARY"

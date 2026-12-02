@@ -1,0 +1,13 @@
+[
+  { "dir": "debian12",     "name": "debian",     "tag": "12",    "platforms": ["amd64"] },
+  { "dir": "debian13",     "name": "debian",     "tag": "13",    "platforms": ["amd64"] },
+  { "dir": "fedora42",     "name": "fedora",     "tag": "42",    "platforms": ["amd64", "arm64"] },
+  { "dir": "fedora45",     "name": "fedora",     "tag": "45",    "platforms": ["amd64", "arm64"] },
+  { "dir": "rockylinux8",  "name": "rockylinux", "tag": "8",     "platforms": ["amd64"] },
+  { "dir": "rockylinux9",  "name": "rockylinux", "tag": "9",     "platforms": ["amd64"] },
+  { "dir": "rockylinux10", "name": "rockylinux", "tag": "10",    "platforms": ["amd64"] },
+  { "dir": "ubuntu2004",   "name": "ubuntu",     "tag": "20.04", "platforms": ["amd64"] },
+  { "dir": "ubuntu2204",   "name": "ubuntu",     "tag": "22.04", "platforms": ["amd64"] },
+  { "dir": "ubuntu2404",   "name": "ubuntu",     "tag": "24.04", "platforms": ["amd64"] },
+  { "dir": "ubuntu2604",   "name": "ubuntu",     "tag": "26.04", "platforms": ["amd64"] }
+]
