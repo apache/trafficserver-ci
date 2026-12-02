@@ -42,6 +42,10 @@ on:
         description: 'Space separated docker/ directories to build, or "all"'
         required: true
         default: all
+      no_cache:
+        description: 'Rebuild every layer and pull fresh base images, to pick up distro package updates'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -60,6 +64,10 @@ jobs:
       push: ${{ steps.select.outputs.push }}
       registry_prefix: ${{ steps.select.outputs.registry_prefix }}
       short_sha: ${{ steps.select.outputs.short_sha }}
+      stage_suffix: ${{ steps.select.outputs.stage_suffix }}
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v5
         with:
@@ -70,8 +78,8 @@ jobs:
         id: select
         env:
           EVENT: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
           INPUT_IMAGES: ${{ inputs.images }}
-          PUSH_BEFORE: ${{ github.event.before }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           REF: ${{ github.ref }}
           REPOSITORY: ${{ github.repository }}
@@ -97,11 +105,18 @@ jobs:
             pull_request)
               dirs=$(changed_dirs "$(git merge-base "$PR_BASE" HEAD)") ;;
             push)
-              if [ -z "$PUSH_BEFORE" ] || [ "$PUSH_BEFORE" = 0000000000000000000000000000000000000000 ] ||
-                 ! git cat-file -e "$PUSH_BEFORE^{commit}" 2>/dev/null; then
-                dirs=$all_dirs
+              # Compare against the last push whose run succeeded, not the
+              # previous commit: GitHub drops a run still waiting on the
+              # concurrency group when a newer push arrives, and a run with a
+              # failed build has to be retried, so changes since the last
+              # fully published commit all still need building.
+              baseline=$(gh api "repos/$REPOSITORY/actions/workflows/ci-images.yml/runs?branch=main&event=push&status=success&per_page=1" \
+                --jq '.workflow_runs[0].head_sha // empty')
+              if [ -n "$baseline" ] && git merge-base --is-ancestor "$baseline" HEAD 2>/dev/null; then
+                echo "Building changes since $baseline"
+                dirs=$(changed_dirs "$baseline")
               else
-                dirs=$(changed_dirs "$PUSH_BEFORE")
+                dirs=$all_dirs
               fi ;;
           esac
 
@@ -130,6 +145,7 @@ jobs:
             echo "push=$push"
             echo "registry_prefix=ghcr.io/${REPOSITORY,,}"
             echo "short_sha=${GITHUB_SHA::10}"
+            echo "stage_suffix=${GITHUB_SHA::10}-$GITHUB_RUN_ID"
           } >> "$GITHUB_OUTPUT"
 
   build:
@@ -171,20 +187,22 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # Each architecture is pushed under a tag carrying the commit, and the
-      # merge job joins them. A failed build therefore leaves no tag that
-      # could be merged with another architecture's image from a different
-      # commit.
+      # Each architecture is pushed under a staging tag naming the commit and
+      # the run, and the publish job joins only the tags from its own run. A
+      # failed build therefore leaves nothing that could be joined with
+      # another run's image of the other architecture.
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: docker/${{ matrix.dir }}
           platforms: linux/${{ matrix.arch }}
           push: ${{ env.PUSH == 'true' }}
           provenance: false
-          tags: ${{ env.IMAGE }}:${{ matrix.tag }}-${{ matrix.arch }}-${{ needs.setup.outputs.short_sha }}
+          tags: ${{ env.IMAGE }}:${{ matrix.tag }}-${{ matrix.arch }}-${{ needs.setup.outputs.stage_suffix }}
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
+          no-cache: ${{ inputs.no_cache == true }}
+          pull: ${{ inputs.no_cache == true }}
           cache-from: type=registry,ref=${{ env.IMAGE }}:buildcache-${{ matrix.tag }}-${{ matrix.arch }}
           cache-to: ${{ env.PUSH == 'true' && format('type=registry,mode=max,ref={0}:buildcache-{1}-{2}', env.IMAGE, matrix.tag, matrix.arch) || '' }}
 
@@ -206,6 +224,7 @@ jobs:
       IMAGE: ${{ needs.setup.outputs.registry_prefix }}/${{ matrix.name }}
       TAG: ${{ matrix.tag }}
       SHORT_SHA: ${{ needs.setup.outputs.short_sha }}
+      STAGE_SUFFIX: ${{ needs.setup.outputs.stage_suffix }}
       PLATFORMS: ${{ join(matrix.platforms, ' ') }}
       SOURCE: ${{ github.server_url }}/${{ github.repository }}
     steps:
@@ -222,12 +241,19 @@ jobs:
           set -euo pipefail
           sources=()
           for arch in $PLATFORMS; do
-            sources+=("$IMAGE:$TAG-$arch-$SHORT_SHA")
+            sources+=("$IMAGE:$TAG-$arch-$STAGE_SUFFIX")
           done
+          tags=(--tag "$IMAGE:$TAG")
+          # The commit tag is what consumers pin, so it is written once and
+          # never moved by a later manual run or re-run at the same commit.
+          if docker buildx imagetools inspect "$IMAGE:$TAG-$SHORT_SHA" >/dev/null 2>&1; then
+            echo "$IMAGE:$TAG-$SHORT_SHA already exists, leaving it as is"
+          else
+            tags+=(--tag "$IMAGE:$TAG-$SHORT_SHA")
+          fi
           docker buildx imagetools create \
             --annotation "index:org.opencontainers.image.source=$SOURCE" \
-            --tag "$IMAGE:$TAG" \
-            --tag "$IMAGE:$TAG-$SHORT_SHA" \
+            "${tags[@]}" \
             "${sources[@]}"
           docker buildx imagetools inspect "$IMAGE:$TAG"
-          echo "Published \`$IMAGE:$TAG\` (also \`$IMAGE:$TAG-$SHORT_SHA\`)" >> "$GITHUB_STEP_SUMMARY"
+          echo "Published \`$IMAGE:$TAG\` from \`${sources[*]}\`" >> "$GITHUB_STEP_SUMMARY"

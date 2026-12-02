@@ -19,7 +19,9 @@ move.
   publishing it.
 - A push to `main` builds and publishes the images whose directories changed.
 - The workflow can be started by hand (Actions, CI Images, Run workflow) for
-  a list of directories or for all of them.
+  a list of directories or for all of them. Check "no cache" to rebuild every
+  layer from fresh base images, which picks up distro package updates.
+  A manual run moves `<tag>` but does not change an existing `<tag>-<commit>`.
 
 To publish a new image, add its directory to `images.json`. `platforms` lists
 the architectures to build (`amd64`, `arm64`); each is built on a native
