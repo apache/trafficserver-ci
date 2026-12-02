@@ -88,9 +88,13 @@ jobs:
 
           all_dirs=$(jq -r '.[].dir' docker/images.json)
 
+          # Lists the image directories touched by any commit in $1..HEAD.
+          # Each commit is listed, not just the net diff, so a directory whose
+          # changes were reverted is still rebuilt: an earlier run may have
+          # published the reverted image.
           changed_dirs() {
             local files
-            files=$(git diff --name-only "$1" HEAD)
+            files=$(git log --format= --name-only "$1..HEAD")
             # A change to the image list or this workflow can affect every image.
             if grep -qxE 'docker/images\.json|\.github/workflows/ci-images\.yml' <<<"$files"; then
               echo "$all_dirs"
@@ -145,7 +149,11 @@ jobs:
             echo "push=$push"
             echo "registry_prefix=ghcr.io/${REPOSITORY,,}"
             echo "short_sha=${GITHUB_SHA::10}"
-            echo "stage_suffix=${GITHUB_SHA::10}-$GITHUB_RUN_ID"
+            # The attempt keeps "Re-run all jobs" from joining images of
+            # different attempts. "Re-run failed jobs" does not rerun this job,
+            # so its retried builds reuse the earlier attempt's suffix and are
+            # joined with that attempt's successful builds.
+            echo "stage_suffix=${GITHUB_SHA::10}-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           } >> "$GITHUB_OUTPUT"
 
   build:
@@ -245,11 +253,16 @@ jobs:
           done
           tags=(--tag "$IMAGE:$TAG")
           # The commit tag is what consumers pin, so it is written once and
-          # never moved by a later manual run or re-run at the same commit.
-          if docker buildx imagetools inspect "$IMAGE:$TAG-$SHORT_SHA" >/dev/null 2>&1; then
+          # never moved by a later manual run or re-run at the same commit. It
+          # is added only when the registry says it does not exist; any other
+          # lookup error fails the job rather than risk overwriting it.
+          if out=$(docker buildx imagetools inspect "$IMAGE:$TAG-$SHORT_SHA" 2>&1); then
             echo "$IMAGE:$TAG-$SHORT_SHA already exists, leaving it as is"
-          else
+          elif grep -q ': not found$' <<<"$out"; then
             tags+=(--tag "$IMAGE:$TAG-$SHORT_SHA")
+          else
+            echo "::error::Could not check whether $IMAGE:$TAG-$SHORT_SHA exists: $out"
+            exit 1
           fi
           docker buildx imagetools create \
             --annotation "index:org.opencontainers.image.source=$SOURCE" \
