@@ -1,7 +1,6 @@
 [
   { "dir": "debian12",     "name": "debian",     "tag": "12",    "platforms": ["amd64"] },
   { "dir": "debian13",     "name": "debian",     "tag": "13",    "platforms": ["amd64"] },
-  { "dir": "fedora42",     "name": "fedora",     "tag": "42",    "platforms": ["amd64", "arm64"] },
   { "dir": "fedora45",     "name": "fedora",     "tag": "45",    "platforms": ["amd64", "arm64"] },
   { "dir": "rockylinux8",  "name": "rockylinux", "tag": "8",     "platforms": ["amd64"] },
   { "dir": "rockylinux9",  "name": "rockylinux", "tag": "9",     "platforms": ["amd64"] },

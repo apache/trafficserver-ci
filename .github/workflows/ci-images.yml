@@ -22,7 +22,7 @@
 #
 # Pull requests only build the images their changes touch, to check that the
 # Dockerfiles still build. Pushes to main build and publish the touched
-# images, and a weekly run rebuilds every image to pick up distro updates.
+# images.
 
 name: CI Images
 
@@ -36,8 +36,6 @@ on:
     paths:
       - 'docker/**'
       - '.github/workflows/ci-images.yml'
-  schedule:
-    - cron: '17 6 * * 1'
   workflow_dispatch:
     inputs:
       images:
@@ -94,8 +92,6 @@ jobs:
           }
 
           case "$EVENT" in
-            schedule)
-              dirs=$all_dirs ;;
             workflow_dispatch)
               if [ "$INPUT_IMAGES" = all ]; then dirs=$all_dirs; else dirs=$INPUT_IMAGES; fi ;;
             pull_request)

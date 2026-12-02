@@ -18,7 +18,6 @@ move.
 - A pull request that touches a directory builds that image, without
   publishing it.
 - A push to `main` builds and publishes the images whose directories changed.
-- Every Monday all images are rebuilt to pick up distro package updates.
 - The workflow can be started by hand (Actions, CI Images, Run workflow) for
   a list of directories or for all of them.
 
