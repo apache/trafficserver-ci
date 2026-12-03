@@ -180,8 +180,11 @@ RUN <<EOF
   set -e
   set -x
 
+  # NuRaft is pinned so that upstream changes cannot break the image
+  # build.
   git clone https://github.com/eBay/NuRaft.git
   cd NuRaft
+  git checkout 46c73ad37cf5750342dd7b3b222422993f638251
   source /opt/rh/gcc-toolset-14/enable
   ./prepare.sh
 

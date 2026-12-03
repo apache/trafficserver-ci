@@ -107,8 +107,11 @@ RUN <<EOF
   dnf -y install asio-devel zlib-static
   dnf clean all
 
+  # NuRaft is pinned so that upstream changes cannot break the image
+  # build.
   git clone https://github.com/eBay/NuRaft.git
   cd NuRaft
+  git checkout 46c73ad37cf5750342dd7b3b222422993f638251
 
   cmake \
     -B build \

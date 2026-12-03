@@ -55,6 +55,10 @@ EOF
 RUN <<EOF
   set -e
   pip3 install --upgrade pip
+  # The distro's python3-packaging RPM has no RECORD file, so pip cannot
+  # upgrade it in place when pipenv needs a newer version. Installing
+  # over it in /usr/local leaves the RPM untouched.
+  pip3 install --ignore-installed packaging
   pip3 install pipenv httpbin
   export XDG_BIN_HOME=/opt/bin
   curl -LsSf https://astral.sh/uv/install.sh | sh
@@ -126,8 +130,11 @@ RUN update-crypto-policies --set LEGACY
 RUN <<EOF
   set -e
 
+  # NuRaft is pinned so that upstream changes cannot break the image
+  # build.
   git clone https://github.com/eBay/NuRaft.git
   cd NuRaft
+  git checkout 46c73ad37cf5750342dd7b3b222422993f638251
   ./prepare.sh
 
   OPENSSL_PREFIX=/opt/openssl-quic

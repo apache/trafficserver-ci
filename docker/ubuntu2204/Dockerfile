@@ -22,6 +22,25 @@ RUN <<EOF
     apt-get -y clean
 EOF
 
+# NuRaft needs CMake 3.26 or newer, which this distro does not package.
+RUN <<EOF
+  set -e
+  cd /root
+
+  if [ `uname -m` = "arm64" -o `uname -m` = "aarch64" ]; then
+    arch="aarch64"
+  else
+    arch="x86_64"
+  fi
+  version=3.27.7
+  installer="cmake-${version}-linux-${arch}.sh"
+
+  wget https://github.com/Kitware/CMake/releases/download/v${version}/${installer}
+  chmod +x ${installer}
+  bash ${installer} --skip-license --prefix=/opt
+  rm ${installer}
+EOF
+
 # We put our custom packages in /opt and we want to use the llvm clang-12.
 RUN <<EOF
   set -e
@@ -37,8 +56,11 @@ ARG PATH=/opt/bin:/usr/lib/llvm-12/bin:$PATH
 RUN <<EOF
   set -e
 
+  # NuRaft is pinned so that upstream changes cannot break the image
+  # build.
   git clone https://github.com/eBay/NuRaft.git
   cd NuRaft
+  git checkout 46c73ad37cf5750342dd7b3b222422993f638251
   ./prepare.sh
 
   cmake \
