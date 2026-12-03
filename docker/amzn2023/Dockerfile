@@ -122,8 +122,11 @@ RUN <<EOF
 
   OPENSSL_LIBDIR=$(pkg-config --variable=libdir openssl)
 
+  # NuRaft is pinned so that upstream changes cannot break the image
+  # build.
   git clone https://github.com/eBay/NuRaft.git
   cd NuRaft
+  git checkout 46c73ad37cf5750342dd7b3b222422993f638251
   ./prepare.sh
 
   cmake \
@@ -214,7 +217,9 @@ RUN <<EOF
   cd /root/yaml-cpp
   git clone https://github.com/jbeder/yaml-cpp.git
   cd yaml-cpp
-  git checkout ${yaml_version}
+  # yaml-cpp tags some releases with a "yaml-cpp-" prefix and others
+  # without one.
+  git checkout ${yaml_version} || git checkout yaml-cpp-${yaml_version}
   cmake -B build -G Ninja -DCMAKE_INSTALL_PREFIX=/opt/yaml-cpp
   cmake --build build
   cmake --install build

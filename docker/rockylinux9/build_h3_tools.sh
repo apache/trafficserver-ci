@@ -122,9 +122,9 @@ else
     OS="linux"
 fi
 
-wget https://go.dev/dl/go1.21.6.${OS}-${ARCH}.tar.gz
-rm -rf ${BASE}/go && tar -C ${BASE} -xf go1.21.6.${OS}-${ARCH}.tar.gz
-rm go1.21.6.${OS}-${ARCH}.tar.gz
+wget https://go.dev/dl/go1.26.2.${OS}-${ARCH}.tar.gz
+rm -rf ${BASE}/go && tar -C ${BASE} -xf go1.26.2.${OS}-${ARCH}.tar.gz
+rm go1.26.2.${OS}-${ARCH}.tar.gz
 chmod -R a+rX ${BASE}
 
 GO_BINARY_PATH=${BASE}/go/bin/go
@@ -149,8 +149,11 @@ cmake \
   -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_CXX_FLAGS='-Wno-error=ignored-attributes' \
   -DBUILD_SHARED_LIBS=0
-cmake --build build-shared -j ${num_threads}
-cmake --build build-static -j ${num_threads}
+# Only the installed libraries and tool are built. The test programs do
+# not compile cleanly with newer GCC warnings, and this BoringSSL
+# predates its BUILD_TESTING option.
+cmake --build build-shared -j ${num_threads} --target crypto ssl bssl
+cmake --build build-static -j ${num_threads} --target crypto ssl bssl
 cmake --install build-shared
 cmake --install build-static
 chmod -R a+rX ${BASE}

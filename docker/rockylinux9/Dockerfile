@@ -37,7 +37,11 @@ EOF
 RUN <<EOF
   set -e
   pip3 install --upgrade pip
-  pip3 install pipenv httpbin
+  # pip cannot upgrade Python packages installed by RPM, such as
+  # packaging and setuptools, because they have no RECORD file.
+  # Ignoring the installed copies puts the versions pipenv needs in
+  # /usr/local and leaves the RPM files untouched.
+  pip3 install --ignore-installed pipenv httpbin
   export XDG_BIN_HOME=/opt/bin
   curl -LsSf https://astral.sh/uv/install.sh | sh
 EOF
@@ -108,8 +112,11 @@ RUN update-crypto-policies --set LEGACY
 RUN <<EOF
   set -e
 
+  # NuRaft is pinned so that upstream changes cannot break the image
+  # build.
   git clone https://github.com/eBay/NuRaft.git
   cd NuRaft
+  git checkout 46c73ad37cf5750342dd7b3b222422993f638251
   ./prepare.sh
 
   OPENSSL_PREFIX=/opt/openssl-quic
@@ -207,7 +214,9 @@ RUN <<EOF
   cd /root/yaml-cpp
   git clone https://github.com/jbeder/yaml-cpp.git
   cd yaml-cpp
-  git checkout ${yaml_version}
+  # yaml-cpp tags some releases with a "yaml-cpp-" prefix and others
+  # without one.
+  git checkout ${yaml_version} || git checkout yaml-cpp-${yaml_version}
   cmake -B build -G Ninja -DCMAKE_INSTALL_PREFIX=/opt/yaml-cpp
   cmake --build build
   cmake --install build

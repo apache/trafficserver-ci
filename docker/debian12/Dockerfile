@@ -21,13 +21,37 @@ RUN <<EOF /bin/bash
   apt-get -y clean
 EOF
 
+# NuRaft needs CMake 3.26 or newer, which this distro does not package.
+RUN <<EOF
+  set -e
+  cd /root
+
+  if [ `uname -m` = "arm64" -o `uname -m` = "aarch64" ]; then
+    arch="aarch64"
+  else
+    arch="x86_64"
+  fi
+  version=3.27.7
+  installer="cmake-${version}-linux-${arch}.sh"
+
+  wget https://github.com/Kitware/CMake/releases/download/v${version}/${installer}
+  chmod +x ${installer}
+  bash ${installer} --skip-license --prefix=/opt
+  rm ${installer}
+EOF
+
+ARG PATH=/opt/bin:$PATH
+
 # Install nuraft for the stek_share plugin. Distros, unfortunately, do not
 # package these, so this has to be built by hand.
 RUN <<EOF
   set -e
 
+  # NuRaft is pinned so that upstream changes cannot break the image
+  # build.
   git clone https://github.com/eBay/NuRaft.git
   cd NuRaft
+  git checkout 46c73ad37cf5750342dd7b3b222422993f638251
   ./prepare.sh
 
   cmake \

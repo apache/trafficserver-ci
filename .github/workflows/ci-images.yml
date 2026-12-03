@@ -220,16 +220,16 @@ jobs:
           DIGEST: ${{ steps.build.outputs.digest }}
         run: |
           mkdir -p digest
-          echo "$DIGEST" > "digest/${{ matrix.arch }}"
+          echo "$DIGEST" > "digest/${{ matrix.arch }}-${{ github.run_attempt }}"
 
-      # The attempt is in the name so that, after "Re-run failed jobs", the
+      # The attempt is in the names so that, after "Re-run failed jobs", the
       # publish job can tell a retried build from the earlier attempt's.
       - name: Upload the digest
         if: env.PUSH == 'true'
         uses: actions/upload-artifact@v7
         with:
           name: digest-${{ matrix.dir }}-${{ matrix.arch }}-${{ github.run_attempt }}
-          path: digest/${{ matrix.arch }}
+          path: digest/${{ matrix.arch }}-${{ github.run_attempt }}
           retention-days: 1
           if-no-files-found: error
 
@@ -260,6 +260,10 @@ jobs:
         with:
           pattern: digest-${{ matrix.dir }}-*
           path: digests
+          # Without merging, a lone matching artifact is extracted straight
+          # into the path rather than into a directory named after it, so the
+          # file names carry the architecture and attempt instead.
+          merge-multiple: true
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
@@ -274,11 +278,10 @@ jobs:
           set -euo pipefail
           sources=()
           for arch in $PLATFORMS; do
-            # Each attempt's digest is in its own directory; the newest one
-            # is the build to publish.
+            # The newest attempt's digest is the build to publish.
             file=
             for ((attempt = GITHUB_RUN_ATTEMPT; attempt >= 1; attempt--)); do
-              candidate="digests/digest-$DIR-$arch-$attempt/$arch"
+              candidate="digests/$arch-$attempt"
               if [ -f "$candidate" ]; then
                 file=$candidate
                 break
