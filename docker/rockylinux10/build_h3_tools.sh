@@ -149,8 +149,11 @@ cmake \
   -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_CXX_FLAGS='-Wno-error=ignored-attributes' \
   -DBUILD_SHARED_LIBS=0
-cmake --build build-shared -j ${num_threads}
-cmake --build build-static -j ${num_threads}
+# Only the installed libraries and tool are built. The test programs do
+# not compile cleanly with newer GCC warnings, and this BoringSSL
+# predates its BUILD_TESTING option.
+cmake --build build-shared -j ${num_threads} --target crypto ssl bssl
+cmake --build build-static -j ${num_threads} --target crypto ssl bssl
 cmake --install build-shared
 cmake --install build-static
 chmod -R a+rX ${BASE}
