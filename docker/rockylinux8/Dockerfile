@@ -317,7 +317,9 @@ RUN <<EOF
   cd /root/yaml-cpp
   git clone https://github.com/jbeder/yaml-cpp.git
   cd yaml-cpp
-  git checkout ${yaml_version}
+  # yaml-cpp tags some releases with a "yaml-cpp-" prefix and others
+  # without one.
+  git checkout ${yaml_version} || git checkout yaml-cpp-${yaml_version}
   cmake -B build -G Ninja -DCMAKE_INSTALL_PREFIX=/opt/yaml-cpp
   cmake --build build
   cmake --install build

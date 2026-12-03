@@ -122,9 +122,9 @@ else
     OS="linux"
 fi
 
-wget https://go.dev/dl/go1.21.6.${OS}-${ARCH}.tar.gz
-rm -rf ${BASE}/go && tar -C ${BASE} -xf go1.21.6.${OS}-${ARCH}.tar.gz
-rm go1.21.6.${OS}-${ARCH}.tar.gz
+wget https://go.dev/dl/go1.26.2.${OS}-${ARCH}.tar.gz
+rm -rf ${BASE}/go && tar -C ${BASE} -xf go1.26.2.${OS}-${ARCH}.tar.gz
+rm go1.26.2.${OS}-${ARCH}.tar.gz
 chmod -R a+rX ${BASE}
 
 GO_BINARY_PATH=${BASE}/go/bin/go
@@ -135,19 +135,24 @@ if [ ! -d boringssl ]; then
   cd ..
 fi
 cd boringssl
+# BoringSSL builds with -Werror, and newer GCC releases warn about code
+# in this BoringSSL version that is not a problem in practice.
+BORINGSSL_WARNING_FLAGS="-Wno-error=dangling-pointer -Wno-error=stringop-overflow"
 cmake \
   -B build-shared \
   -DGO_EXECUTABLE=${GO_BINARY_PATH} \
   -DCMAKE_INSTALL_PREFIX=${BASE}/boringssl \
   -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_CXX_FLAGS='-Wno-error=ignored-attributes' \
+  -DCMAKE_C_FLAGS="${BORINGSSL_WARNING_FLAGS}" \
+  -DCMAKE_CXX_FLAGS="-Wno-error=ignored-attributes ${BORINGSSL_WARNING_FLAGS}" \
   -DBUILD_SHARED_LIBS=1
 cmake \
   -B build-static \
   -DGO_EXECUTABLE=${GO_BINARY_PATH} \
   -DCMAKE_INSTALL_PREFIX=${BASE}/boringssl \
   -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_CXX_FLAGS='-Wno-error=ignored-attributes' \
+  -DCMAKE_C_FLAGS="${BORINGSSL_WARNING_FLAGS}" \
+  -DCMAKE_CXX_FLAGS="-Wno-error=ignored-attributes ${BORINGSSL_WARNING_FLAGS}" \
   -DBUILD_SHARED_LIBS=0
 # Only the installed libraries and tool are built. The test programs do
 # not compile cleanly with newer GCC warnings, and this BoringSSL
