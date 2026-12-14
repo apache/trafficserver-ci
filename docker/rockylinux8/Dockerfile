@@ -1,4 +1,4 @@
-FROM rockylinux/rockylinux:8
+FROM docker.io/rockylinux/rockylinux:8
 
 #-------------------------------------------------------------------------------
 # Install the various system packages we use.
@@ -22,7 +22,7 @@ RUN <<EOF
   dnf -y install \
     python3.12-devel \
     libev-devel jemalloc-devel libxml2-devel \
-    c-ares-devel libevent-devel jansson-devel cjose-devel \
+    c-ares-devel libevent-devel jansson-devel \
     zlib-devel systemd-devel libpsl-devel
 
   # Various other tools
@@ -38,7 +38,7 @@ RUN <<EOF
     ImageMagick-devel ImageMagick-c++-devel hiredis-devel zlib-devel \
     libmaxminddb-devel perl-ExtUtils-MakeMaker perl-Digest-SHA \
     perl-URI perl-IPC-Cmd perl-Pod-Html \
-    curl tcl-devel java cjose-devel jansson-devel \
+    curl tcl-devel java jansson-devel \
     python3.12 python3.12-pip libzstd-devel lz4-devel
 
   # autest stuff
@@ -110,6 +110,26 @@ RUN <<EOF
   dnf install -y cargo
   # This keeps our Docker layers smaller.
   dnf clean all
+EOF
+
+# Build cjose from source since Rocky Linux 8's EPEL version (0.6.1) leaks the
+# parsed protected header when a JWS without an alg is imported, which fails
+# the uri_signing unit test leak check.
+RUN <<EOF
+  set -e
+  source /opt/rh/gcc-toolset-14/enable
+  cd /root
+  cjose_version=0.6.2.8
+  wget https://github.com/OpenIDC/cjose/releases/download/v${cjose_version}/cjose-${cjose_version}.tar.gz
+  tar xf cjose-${cjose_version}.tar.gz
+  cd cjose-${cjose_version}
+  ./configure --prefix=/usr/local --libdir=/usr/local/lib --disable-static
+  make -j$(nproc)
+  make install
+  cd /root
+  rm -rf cjose-${cjose_version} cjose-${cjose_version}.tar.gz
+  echo /usr/local/lib > /etc/ld.so.conf.d/usr-local-lib.conf
+  ldconfig
 EOF
 
 # Build c-ares from source since Rocky Linux 8's version (1.13.0) is too old
