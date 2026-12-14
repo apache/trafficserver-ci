@@ -78,6 +78,11 @@ pipeline {
                             export WITH_LIBCPLUSPLUS="yes"
                             cmake -B build --preset ci-osx -DOPENSSL_ROOT_DIR=/usr/local/opt/openssl
                             cmake --build build -j3 -v
+                            # The ci-osx preset installs to /tmp/ats, which outlives the
+                            # workspace on this agent. Start from an empty prefix so config
+                            # files left by earlier builds, such as a legacy cache.config,
+                            # are not mistaken for this build's configuration.
+                            rm -rf /tmp/ats
                             cmake --install build
                             pushd build
                             ctest -j3 --output-on-failure --no-compress-output -T Test
